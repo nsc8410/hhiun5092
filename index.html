@@ -1265,6 +1265,16 @@ async function exportAggregateExcel(data, payDate) {
   autoFitColumns(ws3);
   ws3.views = [{ state: 'frozen', ySplit: ws3HeaderRowNum }];
 
+  // 저장된 계좌번호가 이미 지수 표기 글자(예: 6.2511E+12)로 손상된 사람은 자릿수를 복구할 수 없다. 값은 바꾸지 않고 빨간 칸으로 표시하고 안내한다.
+  const badAcct = sortedPeople.filter(p => /^\s*\d(\.\d+)?e[+-]?\d+\s*$/i.test(String(p.account || '')));
+  if (badAcct.length) {
+    const red = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFC7CE' } };
+    sortedPeople.forEach((p, i) => {
+      if (!badAcct.includes(p)) return;
+      ws1.getRow(i + 2).getCell('account').fill = red;
+      ws3.getRow(i + 2).getCell(7).fill = red;
+    });
+  }
   const buf = await wb.xlsx.writeBuffer();
   const blob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
   const filename = `${data.dateFrom}_${data.dateTo}_전체집계.xlsx`;
@@ -1272,6 +1282,7 @@ async function exportAggregateExcel(data, payDate) {
   const a = document.createElement('a');
   a.href = url; a.download = filename; document.body.appendChild(a); a.click(); document.body.removeChild(a);
   URL.revokeObjectURL(url);
+  if (badAcct.length) alert(`계좌번호가 손상된 ${badAcct.length}명이 있습니다. (엑셀에서 빨간 칸)\n지수 표기(예: 6.2511E+12)로 저장된 값은 원래 번호를 복구할 수 없습니다.\n원본 명단에서 계좌번호를 확인해 '계좌정보 일괄 등록'으로 다시 올려주세요. (원본 계좌번호 칸은 텍스트 서식이어야 합니다)\n\n사번: ${badAcct.slice(0, 15).map(p => p.empId).join(', ')}${badAcct.length > 15 ? ' 외 ' + (badAcct.length - 15) + '명' : ''}`);
 }
 
 // ============================================================
