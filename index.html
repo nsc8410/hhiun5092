@@ -804,7 +804,7 @@ async function renderEvents(content, offset = 0, preset = null) {
                 <div style="font-size:12px; color:#888; margin-top:3px;">${esc(ev.date)} · ${fmtHour(ev.start)}~${fmtHour(ev.end)} · ${esc(ev.hours)}시간 · 등록 ${esc(ev.regName)} (${esc(ev.regId)})</div>
               </div>
               <div class="row-flex">
-                <span class="badge full">참석 ${countMap[ev.id] || 0}명</span>
+                <span class="badge full link" data-roster="${esc(ev.id)}" title="누르면 등록된 인원을 봅니다" style="cursor:pointer;">참석 ${countMap[ev.id] || 0}명</span>
                 ${isAdmin() ? `<button class="icon danger" data-del="${esc(ev.id)}">삭제</button>` : ''}
               </div>
             </div>
@@ -820,7 +820,8 @@ async function renderEvents(content, offset = 0, preset = null) {
 
   if (isAdmin()) document.getElementById('addEventBtn').onclick = () => openAddEventModal(content, events, attendance, settings);
   if (orphanNotice) document.getElementById('orphanBtn').onclick = () => cleanupOrphans(content);
-  content.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', () => openEventDetail(el.dataset.open, content, offset)));
+  content.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', () => openEventDetail(el.dataset.open, content)));
+  content.querySelectorAll('[data-roster]').forEach(el => el.addEventListener('click', () => openRosterPopup(el.dataset.roster, events, attendance)));
   content.querySelectorAll('[data-del]').forEach(el => el.addEventListener('click', async (ev2) => {
     if (!requireToken()) return;
     if (!confirm('이 일정과 출석기록을 삭제할까요?\n(삭제 직전에 자동으로 백업이 만들어집니다)')) return;
@@ -917,35 +918,58 @@ function openAddEventModal(content, currentEvents, currentAttendance, currentSet
   };
 }
 
-async function openEventDetail(id, content, backOffset = 0) {
-  // 일정을 누르면 팝업이 아니라 이 화면(페이지)으로 전환된다. 위쪽 '← 일정 목록'으로 돌아간다.
+// 등록된 인원 팝업 (조회 전용). 상시 표시하지 않고 누를 때만 뜬다.
+async function openRosterPopup(eventId, events, attendance) {
+  const ev = events.find(x => x.id === eventId);
   const bg = document.createElement('div');
-  bg.className = 'card';
-  bg.innerHTML = `<div class="empty">불러오는 중...</div>`;
-  content.innerHTML = '';
-  content.appendChild(bg);
-  window.scrollTo(0, 0);
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" style="width:560px;"><div class="empty">불러오는 중...</div></div>`;
+  document.body.appendChild(bg);
+  let members = [];
+  try { members = await readJSON(PATHS.members, [], 300000); } catch (err) { members = []; }   // 지단·소속 표시용(못 읽어도 명단은 보인다)
+  const mm = new Map(members.map(m => [String(m.empId).trim().toUpperCase(), m]));
+  const all = attendance.filter(a => a.eventId === eventId)
+    .map(a => ({ a, m: mm.get(String(a.empId).trim().toUpperCase()) || {} }))
+    .sort((x, y) => String(x.a.empId).localeCompare(String(y.a.empId)));
+  bg.querySelector('.modal').innerHTML = `
+    <h3 style="margin-top:0;">등록된 인원 <span id="rp_count"></span></h3>
+    <div style="font-size:12.5px; color:#888; margin-bottom:10px;">${ev ? `${esc(ev.name)} · ${esc(ev.date)}` : ''}</div>
+    <input id="rp_filter" placeholder="사번·이름·지단 검색" />
+    <div id="rp_list" style="max-height:55vh; overflow:auto; margin-top:10px;"></div>
+    <div class="actions"><button class="ghost" id="rp_close" style="flex:1;">닫기</button></div>`;
+  const draw = () => {
+    const q = bg.querySelector('#rp_filter').value.trim().toLowerCase();
+    const rows = q ? all.filter(({ a, m }) => [a.empId, a.name, m.group, m.dept].some(v => String(v ?? '').toLowerCase().includes(q))) : all;
+    bg.querySelector('#rp_count').textContent = q ? `${rows.length} / ${all.length}명` : `${all.length}명`;
+    bg.querySelector('#rp_list').innerHTML = all.length === 0 ? '<div class="empty">등록된 인원이 없습니다.</div>' :
+      rows.length === 0 ? '<div class="empty">검색 결과가 없습니다.</div>' :
+      `<table style="font-size:12.5px;"><thead><tr><th>번호</th><th>사번</th><th>이름</th><th>지단</th><th>소속</th></tr></thead><tbody>${
+        rows.map(({ a, m }, i) => `<tr><td>${i + 1}</td><td>${esc(a.empId)}</td><td>${esc(a.name || m.name)}</td><td>${esc(m.group || '')}</td><td>${esc(m.dept || '')}</td></tr>`).join('')}</tbody></table>`;
+  };
+  bg.querySelector('#rp_filter').addEventListener('input', draw);
+  bg.querySelector('#rp_close').onclick = () => bg.remove();
+  draw();
+}
+
+async function openEventDetail(id, content) {
+  const bg = document.createElement('div');
+  bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" style="width:560px;"><div class="empty">불러오는 중...</div></div>`;
+  document.body.appendChild(bg);
   const [events, attendance0, settings] = await Promise.all([
     readJSON(PATHS.events, [], 30000), readJSON(PATHS.attendance, [], 30000), readJSON(PATHS.settings, { rate: 15000 }, 30000)
   ]);
   let attendance = attendance0;
-  let members = [];
-  try { members = await readJSON(PATHS.members, [], 300000); } catch (err) { members = []; }   // 지단·소속 표시용(못 읽어도 명단은 보인다)
-  const memberMap0 = new Map(members.map(m => [String(m.empId).trim().toUpperCase(), m]));
   const ev = events.find(x => x.id === id);
   let count = attendance.filter(a => a.eventId === id).length;
-  bg.innerHTML = `
-    <div style="margin-bottom:12px;"><button class="ghost icon" id="e_close">← 일정 목록</button></div>
-    <h3 style="margin-top:0;">${ev ? esc(ev.name) : '(삭제되었거나 찾을 수 없는 일정)'}</h3>
+  bg.querySelector('.modal').innerHTML = `
+    <h3 style="margin-top:0;">${ev ? esc(ev.name) : ''}</h3>
     <div style="font-size:12.5px; color:#888; margin-bottom:12px;" id="e_meta">${ev ? `${esc(ev.date)} · ${fmtHour(ev.start)}~${fmtHour(ev.end)} · ${esc(ev.hours)}시간 · 참석 ${count}명` : ''}</div>
-    <div class="row-flex" style="justify-content:space-between; margin-bottom:6px;">
-      <div style="font-weight:700; font-size:14px;">등록된 인원 <span id="r_count"></span></div>
-      <input id="r_filter" placeholder="사번·이름·지단 검색" style="max-width:220px;" />
-    </div>
-    <div id="roster" style="max-height:60vh; overflow:auto; margin-bottom:6px;"></div>
-    <hr style="border:none; border-top:1px solid #edf0f4; margin:16px 0;" />
     <input type="file" id="attFile" accept=".xls,.xlsx" style="display:none" />
-    <button class="ghost" id="attUploadBtn">📤 참석자 명단 업로드 (사번 목록 엑셀)</button>
+    <div class="row-flex" style="flex-wrap:wrap;">
+      <button class="ghost" id="attUploadBtn">📤 참석자 명단 업로드 (사번 목록 엑셀)</button>
+      <button class="ghost" id="rosterBtn">👥 등록된 인원 보기</button>
+    </div>
     <div id="uploadResult" style="font-size:12.5px; margin-top:8px;"></div>
     <hr style="border:none; border-top:1px solid #edf0f4; margin:16px 0;" />
     <label>누락된 인원 개별 추가 (사번, 여러 명은 쉼표/공백으로 구분)</label>
@@ -954,25 +978,9 @@ async function openEventDetail(id, content, backOffset = 0) {
       <button class="primary" id="manualAddBtn">추가</button>
     </div>
     <div id="manualResult" style="font-size:12.5px; margin-top:8px;"></div>
-    <div class="actions"><button class="ghost" id="e_close2" style="flex:1;">← 일정 목록</button></div>`;
-  const goBack = () => renderEvents(content, backOffset, { events, attendance, settings });
-  bg.querySelector('#e_close').onclick = goBack;
-  bg.querySelector('#e_close2').onclick = goBack;
-
-  function renderRoster() {
-    const q = bg.querySelector('#r_filter').value.trim().toLowerCase();
-    const all = attendance.filter(a => a.eventId === id)
-      .map(a => ({ a, m: memberMap0.get(String(a.empId).trim().toUpperCase()) || {} }))
-      .sort((x, y) => String(x.a.empId).localeCompare(String(y.a.empId)));
-    const rows = q ? all.filter(({ a, m }) => [a.empId, a.name, m.group, m.dept].some(v => String(v ?? '').toLowerCase().includes(q))) : all;
-    bg.querySelector('#r_count').textContent = q ? `${rows.length} / ${all.length}명` : `${all.length}명`;
-    bg.querySelector('#roster').innerHTML = all.length === 0 ? '<div class="empty">등록된 인원이 없습니다.</div>' :
-      rows.length === 0 ? '<div class="empty">검색 결과가 없습니다.</div>' :
-      `<table style="font-size:12.5px;"><thead><tr><th>번호</th><th>사번</th><th>이름</th><th>지단</th><th>소속</th></tr></thead><tbody>${
-        rows.map(({ a, m }, i) => `<tr><td>${i + 1}</td><td>${esc(a.empId)}</td><td>${esc(a.name || m.name)}</td><td>${esc(m.group || '')}</td><td>${esc(m.dept || '')}</td></tr>`).join('')}</tbody></table>`;
-  }
-  bg.querySelector('#r_filter').addEventListener('input', renderRoster);
-  renderRoster();
+    <div class="actions"><button class="ghost" id="e_close" style="flex:1;">닫기</button></div>`;
+  bg.querySelector('#e_close').onclick = () => { bg.remove(); renderEvents(content, 0, { events, attendance, settings }); };
+  bg.querySelector('#rosterBtn').onclick = () => openRosterPopup(id, events, attendance);   // 추가 직후에도 최신 attendance를 보도록 매번 현재 값을 넘긴다
 
   async function applyNewAttendees(empIds, resDiv, busyBtn, busyLabel, idleLabel) {
     busyBtn.disabled = true;
@@ -1029,7 +1037,6 @@ async function openEventDetail(id, content, backOffset = 0) {
     }
     attendance = res.data;
     count = attendance.filter(a => a.eventId === id).length;
-    renderRoster();
     bg.querySelector('#e_meta').textContent = ev ? `${ev.date} · ${fmtHour(ev.start)}~${fmtHour(ev.end)} · ${ev.hours}시간 · 참석 ${count}명` : '';
     resDiv.innerHTML = `매칭 ${added}명 등록${duplicated ? `, 중복 ${duplicated}건 제외` : ''}${unmatched.length ? `, 명단에 없는 사번 ${unmatched.length}건: ${esc(unmatched.join(', '))}` : ''}`;
   }
