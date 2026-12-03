@@ -1150,7 +1150,7 @@ async function renderAggregate(content) {
       }
       const p = perPerson.get(key);
       p.count++; p.hours += Number(ev.hours) || 0;
-      p.records.push({ date: ev.date, start: ev.start, end: ev.end, hours: ev.hours });
+      p.records.push({ date: ev.date, start: ev.start, end: ev.end, hours: ev.hours, eventId: ev.id });
     });
     const people = Array.from(perPerson.values()).map(p => ({
       ...p,
@@ -1166,6 +1166,7 @@ async function renderAggregate(content) {
     });
     return {
       dateFrom, dateTo, rate, eventCount: inRange.length, peopleCount: people.length,
+      events: inRange.map(e => ({ id: e.id, name: e.name, date: e.date, start: e.start, end: e.end, hours: e.hours })),
       recordCount: attendance.filter(a => eventIds.has(a.eventId)).length,
       totalHours: people.reduce((s, p) => s + p.hours, 0), totalPay: people.reduce((s, p) => s + p.pay, 0),
       people, groups: Array.from(groupMap.values())
@@ -1257,24 +1258,89 @@ async function exportAggregateExcel(data, payDate) {
 
   // ---------- 1) 기간별 개인 집계 ----------
   const ws1 = wb.addWorksheet('기간별 개인 집계');
-  ws1.columns = [
-    { header: '지단/지회', key: 'group' }, { header: '사번', key: 'empId' }, { header: '성명', key: 'name' },
-    { header: '소속', key: 'dept' }, { header: '참여일수', key: 'count' }, { header: '총 참여시간', key: 'hours' },
-    { header: '시간당 지급액', key: 'rate' }, { header: '총 지급액', key: 'pay' },
-    { header: '참여일자 및 시간', key: 'records' }, { header: '휴대전화번호', key: 'phone' },
-    { header: '은행', key: 'bank' }, { header: '계좌번호', key: 'account' }
-  ];
-  sortedPeople.forEach(p => ws1.addRow({
-    group: p.group, empId: p.empId, name: p.name, dept: p.dept, count: p.count, hours: p.hours,
-    rate: data.rate, pay: p.pay,
-    records: p.records.map(r => simpleRecordStr(r)).join(', '),
-    phone: p.phone, bank: p.bank, account: p.account
-  }));
-  styleHeaderRow(ws1.getRow(1));
-  ws1.autoFilter = { from: 'A1', to: { row: 1, column: ws1.columns.length } };
-  ws1.getColumn('records').alignment = { wrapText: true, vertical: 'top' };
-  autoFitColumns(ws1);
-  ws1.views = [{ state: 'frozen', ySplit: 1 }];
+  const FONT = '맑은 고딕';
+  const WEEK = ['일', '월', '화', '수', '목', '금', '토'];
+  const dateLabel = (d) => { const [y, m, dd] = String(d).split('-').map(Number); return `${m}/${dd}(${WEEK[new Date(Date.UTC(y, m - 1, dd)).getUTCDay()]})`; };
+  // 일정 이름이 길어도 제목이 잘리지 않도록 짧은 구분(오전/오후/주간/야간/당직 등)만 쓴다. 전체 이름은 셀 메모로 넣는다.
+  const shortSub = (name) => {
+    const n = String(name || '');
+    const par = [...n.matchAll(/[(（]([^()（）]{1,10})[)）]\s*$/g)].pop();
+    if (par) return par[1].trim();
+    const kw = n.match(/오전|오후|주간|야간|저녁|아침|당직|심야/);
+    if (kw) return kw[0];
+    return n.length > 8 ? n.slice(0, 8) + '…' : n;
+  };
+  const evs = [...(data.events || [])].sort((a, b) => a.date.localeCompare(b.date) || (Number(a.start) - Number(b.start)) || String(a.id).localeCompare(String(b.id)));
+  const subCount = new Map();
+  evs.forEach(e => { e._sub = shortSub(e.name); const k = e.date + '|' + e._sub; subCount.set(k, (subCount.get(k) || 0) + 1); });
+  evs.forEach(e => { if (subCount.get(e.date + '|' + e._sub) > 1) e._sub = `${e._sub} ${String(e.start).padStart(2, '0')}시`; });   // 같은 날 이름이 겹치면 시작 시각을 덧붙여 구분
+  const dateList = [];
+  evs.forEach(e => { if (!dateList.includes(e.date)) dateList.push(e.date); });
+  const HEAD_COLORS = ['FF2F4F8F', 'FF1B7F6B', 'FF8A5A1F', 'FF6A4C93', 'FFA23B5A', 'FF2F7DA8'];
+  const LIGHT_COLORS = ['FFD6E4FF', 'FFD3F0E6', 'FFFBE5C8', 'FFE6DCF5', 'FFF8D7E0', 'FFD2EBF7'];
+  const colorIdx = (e) => dateList.indexOf(e.date) % HEAD_COLORS.length;
+  const fillOf = (argb) => ({ type: 'pattern', pattern: 'solid', fgColor: { argb } });
+  const hair = { style: 'dotted', color: { argb: 'FF9AA5B8' } }, thin = { style: 'thin', color: { argb: 'FF4A5A78' } };
+
+  const nFixed = 5, nEv = evs.length;
+  const cEv0 = nFixed + 1, cEv1 = nFixed + nEv, cDays = cEv1 + 1, cHrs = cDays + 1, cPay = cHrs + 1, cBank = cPay + 1, cAcct = cBank + 1, cMemo = cAcct + 1;
+  const headers = ['지단', '소속', '사번', '성명', '연락처', ...evs.map(e => `${dateLabel(e.date)}\n${e._sub} ${e.hours}H`), '참여\n일수', '총 참여\n시간', '지급금액', '수취은행', '계좌번호', '비고'];
+  ws1.addRow(headers);
+  const hdrRow = ws1.getRow(1);
+  hdrRow.height = 34;
+  headers.forEach((_, i) => {
+    const c = i + 1, cell = hdrRow.getCell(c), isEv = c >= cEv0 && c <= cEv1;
+    cell.fill = fillOf(isEv ? HEAD_COLORS[colorIdx(evs[c - cEv0])] : 'FF2F4F8F');
+    cell.font = { name: FONT, bold: true, color: { argb: 'FFFFFFFF' }, size: isEv ? 9 : 10 };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = { left: thin, right: thin, top: thin, bottom: thin };
+    if (isEv) cell.note = evs[c - cEv0].name || '';
+  });
+  const badRe = /^\s*\d(\.\d+)?e[+-]?\d+\s*$/i;
+  let prevGroup = null;
+  const evIdx = new Map(evs.map((e, i) => [e.id, i]));
+  const evCount = new Array(nEv).fill(0);
+  let sumDays = 0, sumHours = 0, sumPay = 0;
+  sortedPeople.forEach((p, k) => {
+    const flags = new Array(nEv).fill(null);
+    p.records.forEach(r => { const i = evIdx.get(r.eventId); if (i !== undefined) { flags[i] = 1; evCount[i]++; } });
+    const days = new Set(p.records.map(r => r.date)).size;
+    const acct = String(p.account || '');
+    const bad = badRe.test(acct);
+    const row = ws1.addRow([p.group, p.dept, String(p.empId), p.name, String(p.phone || ''), ...flags, days, p.hours, p.pay, p.bank, acct, bad ? '계좌번호 확인 필요' : '']);
+    sumDays += days; sumHours += p.hours; sumPay += p.pay;
+    const topB = (prevGroup !== null && p.group !== prevGroup) ? thin : hair;   // 지단이 바뀌는 곳에 굵은 줄
+    prevGroup = p.group;
+    for (let c = 1; c <= headers.length; c++) {
+      const cell = row.getCell(c);
+      cell.font = { name: FONT, size: 10 };
+      cell.alignment = { horizontal: c === cMemo ? 'left' : 'center', vertical: 'middle' };
+      cell.border = { left: hair, right: hair, bottom: hair, top: topB };
+      if (c === 3 || c === 5 || c === cAcct) cell.numFmt = '@';
+      if (c >= cEv0 && c <= cEv1 && cell.value === 1) { cell.fill = fillOf(LIGHT_COLORS[colorIdx(evs[c - cEv0])]); cell.font = { name: FONT, size: 10, bold: true, color: { argb: 'FF1F3E7A' } }; }
+      if (c === cHrs) cell.fill = fillOf('FFFFF2CC');
+      if (c === cPay) { cell.fill = fillOf('FFE6F4EA'); cell.font = { name: FONT, size: 10, bold: true }; cell.numFmt = '#,##0'; }
+      if (c === cAcct && bad) cell.fill = fillOf('FFFFC7CE');
+    }
+  });
+  const totRow = ws1.addRow(['합계', '', '', '', `${sortedPeople.length}명`, ...evCount, sumDays, sumHours, sumPay, '', '', '']);
+  for (let c = 1; c <= headers.length; c++) {
+    const cell = totRow.getCell(c);
+    cell.font = { name: FONT, size: 10, bold: true };
+    cell.fill = fillOf('FFF2F4F8');
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = { top: thin, bottom: thin, left: hair, right: hair };
+  }
+  totRow.getCell(cPay).numFmt = '#,##0';
+  // 소속은 길 수 있어서(예: '조립2팀 / 휠로더초대형파트') 내용에 맞춰 폭을 잡는다. 한글은 폭이 넓어 1.7배로 계산한다.
+  const textW = (v) => { let w = 0; for (const ch of String(v ?? '')) w += /[가-힣]/.test(ch) ? 1.7 : 1; return w; };
+  const fitW = (get, min, max) => Math.min(max, Math.max(min, Math.ceil(Math.max(0, ...sortedPeople.map(p => textW(get(p))))) + 3));
+  [fitW(p => p.group, 9, 18), fitW(p => p.dept, 11, 44), fitW(p => p.empId, 10, 14), fitW(p => p.name, 8, 16), 13].forEach((w, i) => { ws1.getColumn(i + 1).width = w; });
+  for (let c = cEv0; c <= cEv1; c++) ws1.getColumn(c).width = 11;
+  [[cDays, 6.5], [cHrs, 8], [cPay, 12], [cBank, 11], [cAcct, 20], [cMemo, 20]].forEach(([c, w]) => { ws1.getColumn(c).width = w; });
+  ws1.views = [{ state: 'frozen', xSplit: nFixed, ySplit: 1 }];
+  ws1.autoFilter = { from: { row: 1, column: 1 }, to: { row: Math.max(1, sortedPeople.length + 1), column: headers.length } };
+  ws1.pageSetup = { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' };
 
   // ---------- 2) 기간별 지단 집계 ----------
   const ws2 = wb.addWorksheet('기간별 지단 집계');
@@ -1310,7 +1376,6 @@ async function exportAggregateExcel(data, payDate) {
     const red = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFFFC7CE' } };
     sortedPeople.forEach((p, i) => {
       if (!badAcct.includes(p)) return;
-      ws1.getRow(i + 2).getCell('account').fill = red;
       ws3.getRow(i + 2).getCell(7).fill = red;
     });
   }
