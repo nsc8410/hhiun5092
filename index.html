@@ -923,7 +923,7 @@ async function openRosterPopup(eventId, events, attendance) {
   const ev = events.find(x => x.id === eventId);
   const bg = document.createElement('div');
   bg.className = 'modal-bg';
-  bg.innerHTML = `<div class="modal" style="width:560px;"><div class="empty">불러오는 중...</div></div>`;
+  bg.innerHTML = `<div class="modal" style="width:min(1100px, 96vw); padding:26px 28px;"><div class="empty">불러오는 중...</div></div>`;
   document.body.appendChild(bg);
   let members = [];
   try { members = await readJSON(PATHS.members, [], 300000); } catch (err) { members = []; }   // 지단·소속 표시용(못 읽어도 명단은 보인다)
@@ -932,10 +932,10 @@ async function openRosterPopup(eventId, events, attendance) {
     .map(a => ({ a, m: mm.get(String(a.empId).trim().toUpperCase()) || {} }))
     .sort((x, y) => String(x.a.empId).localeCompare(String(y.a.empId)));
   bg.querySelector('.modal').innerHTML = `
-    <h3 style="margin-top:0;">등록된 인원 <span id="rp_count"></span></h3>
-    <div style="font-size:12.5px; color:#888; margin-bottom:10px;">${ev ? `${esc(ev.name)} · ${esc(ev.date)}` : ''}</div>
-    <input id="rp_filter" placeholder="사번·이름·지단 검색" />
-    <div id="rp_list" style="max-height:55vh; overflow:auto; margin-top:10px;"></div>
+    <h3 style="margin:0 0 4px; font-size:18px;">등록된 인원 <span id="rp_count" style="color:#2f4f8f;"></span></h3>
+    <div style="font-size:13px; color:#888; margin-bottom:14px;">${ev ? `${esc(ev.name)} · ${esc(ev.date)}` : ''}</div>
+    <input id="rp_filter" placeholder="사번·이름·지단·소속 검색" style="font-size:14px; padding:11px;" />
+    <div id="rp_list" style="max-height:calc(90vh - 230px); overflow:auto; margin-top:12px; border:1px solid #edf0f4; border-radius:8px;"></div>
     <div class="actions"><button class="ghost" id="rp_close" style="flex:1;">닫기</button></div>`;
   const draw = () => {
     const q = bg.querySelector('#rp_filter').value.trim().toLowerCase();
@@ -943,7 +943,8 @@ async function openRosterPopup(eventId, events, attendance) {
     bg.querySelector('#rp_count').textContent = q ? `${rows.length} / ${all.length}명` : `${all.length}명`;
     bg.querySelector('#rp_list').innerHTML = all.length === 0 ? '<div class="empty">등록된 인원이 없습니다.</div>' :
       rows.length === 0 ? '<div class="empty">검색 결과가 없습니다.</div>' :
-      `<table style="font-size:12.5px;"><thead><tr><th>번호</th><th>사번</th><th>이름</th><th>지단</th><th>소속</th></tr></thead><tbody>${
+      `<style>.rpt th{position:sticky;top:0;z-index:1;} .rpt{min-width:620px;} @media(max-width:600px){.rpt{min-width:560px;} .rpt th{width:auto !important;} .rpt th,.rpt td{padding:10px 8px;} .rpt th:first-child,.rpt td:first-child{display:none;}} .rpt th,.rpt td{padding:11px 14px; white-space:normal; word-break:keep-all;} .rpt th:nth-child(-n+4),.rpt td:nth-child(-n+4){white-space:nowrap;} .rpt tbody tr:nth-child(even) td{background:#fafbfd;}</style>
+       <table class="rpt" style="font-size:14px;"><thead><tr><th style="width:56px;">번호</th><th style="width:110px;">사번</th><th style="width:120px;">이름</th><th style="width:110px;">지단</th><th>소속</th></tr></thead><tbody>${
         rows.map(({ a, m }, i) => `<tr><td>${i + 1}</td><td>${esc(a.empId)}</td><td>${esc(a.name || m.name)}</td><td>${esc(m.group || '')}</td><td>${esc(m.dept || '')}</td></tr>`).join('')}</tbody></table>`;
   };
   bg.querySelector('#rp_filter').addEventListener('input', draw);
